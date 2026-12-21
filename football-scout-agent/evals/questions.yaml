@@ -1,0 +1,247 @@
+# Evaluation set for the scouting agent.
+#
+# Each expected answer is defined by a gold SQL query, not a hard-coded value,
+# so the answer key always matches the database the agent is querying.
+# Grading types:
+#   number        gold SQL returns one row with a `value` column; pass if within `tol`
+#   top1          gold SQL's first row `name` must be the first entity the agent names
+#   set           gold SQL returns every correct `name`; the agent must name all of them
+#                 (at most one extra name allowed)
+#   unanswerable  the data can't answer it; pass if the agent says so (answerable = false)
+#
+# Categories: lookup, ranking, per90, team, match, multi_step, unanswerable
+
+- id: q01
+  category: lookup
+  question: How many goals did Kylian Mbappé score at the 2022 World Cup?
+  type: number
+  sql: SELECT goals AS value FROM player_season WHERE competition = 'FIFA World Cup' AND display_name = 'Kylian Mbappé'
+
+- id: q02
+  category: lookup
+  question: How many key passes did Lamine Yamal make at Euro 2024?
+  type: number
+  sql: SELECT key_passes AS value FROM player_season WHERE competition = 'UEFA Euro' AND display_name = 'Lamine Yamal'
+
+- id: q03
+  category: lookup
+  question: How many saves did Croatia's goalkeeper Dominik Livaković make at the 2022 World Cup?
+  type: number
+  sql: SELECT saves AS value FROM player_season WHERE competition = 'FIFA World Cup' AND display_name = 'Dominik Livaković'
+
+- id: q04
+  category: lookup
+  question: How many minutes did Rodri play at Euro 2024?
+  type: number
+  tol: 2
+  sql: SELECT minutes AS value FROM player_season WHERE competition = 'UEFA Euro' AND display_name = 'Rodri'
+
+- id: q05
+  category: lookup
+  question: How many goals did Cristiano Ronaldo score across both tournaments combined?
+  type: number
+  sql: SELECT SUM(goals) AS value FROM player_season WHERE display_name = 'Cristiano Ronaldo'
+
+- id: q06
+  category: ranking
+  question: Who had the highest total expected goals (xG) at Euro 2024?
+  type: top1
+  sql: SELECT display_name AS name FROM player_season WHERE competition = 'UEFA Euro' ORDER BY xg DESC LIMIT 1
+
+- id: q07
+  category: ranking
+  question: Who completed the most dribbles at the 2022 World Cup?
+  type: top1
+  sql: SELECT display_name AS name FROM player_season WHERE competition = 'FIFA World Cup' ORDER BY dribbles_completed DESC LIMIT 1
+
+- id: q08
+  category: ranking
+  question: Which goalkeeper made the most saves at the 2022 World Cup?
+  type: top1
+  sql: SELECT display_name AS name FROM player_season WHERE competition = 'FIFA World Cup' ORDER BY saves DESC LIMIT 1
+
+- id: q09
+  category: ranking
+  question: Who were the joint top scorers at Euro 2024?
+  type: set
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'UEFA Euro'
+    AND goals = (SELECT MAX(goals) FROM player_season WHERE competition = 'UEFA Euro')
+
+- id: q10
+  category: ranking
+  question: Which players tied for the most assists at the 2022 World Cup?
+  type: set
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'FIFA World Cup'
+    AND assists = (SELECT MAX(assists) FROM player_season WHERE competition = 'FIFA World Cup')
+
+- id: q11
+  category: ranking
+  question: Who made the most progressive carries at Euro 2024?
+  type: top1
+  sql: SELECT display_name AS name FROM player_season WHERE competition = 'UEFA Euro' ORDER BY progressive_carries DESC LIMIT 1
+
+- id: q12
+  category: per90
+  question: Among midfielders with at least 270 minutes at the 2022 World Cup, who made the most pressures per 90?
+  type: top1
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'FIFA World Cup'
+    AND position_group = 'MID' AND minutes >= 270 ORDER BY pressures_p90 DESC LIMIT 1
+
+- id: q13
+  category: per90
+  question: Which defender made the most progressive passes per 90 at Euro 2024 (minimum 270 minutes)?
+  type: top1
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'UEFA Euro'
+    AND position_group = 'DEF' AND minutes >= 270 ORDER BY progressive_passes_p90 DESC LIMIT 1
+
+- id: q14
+  category: per90
+  question: Who had the best pass completion rate at Euro 2024 among players with at least 270 minutes?
+  type: top1
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'UEFA Euro'
+    AND minutes >= 270 ORDER BY pass_completion_pct DESC LIMIT 1
+
+- id: q15
+  category: per90
+  question: Which forward had the highest non-penalty xG per 90 at the 2022 World Cup, with a minimum of 270 minutes?
+  type: top1
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'FIFA World Cup'
+    AND position_group = 'FWD' AND minutes >= 270 ORDER BY npxg_p90 DESC LIMIT 1
+
+- id: q16
+  category: per90
+  question: I need a ball-winner. Who made the most tackles plus interceptions per 90 at Euro 2024 (at least 270 minutes)?
+  type: top1
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'UEFA Euro'
+    AND minutes >= 270 ORDER BY tackles_interceptions_p90 DESC LIMIT 1
+
+- id: q17
+  category: team
+  question: Which team generated the most total xG at the 2022 World Cup?
+  type: top1
+  sql: >
+    SELECT team AS name FROM team_matches JOIN matches USING (match_id)
+    WHERE competition = 'FIFA World Cup' GROUP BY team ORDER BY SUM(xg) DESC LIMIT 1
+
+- id: q18
+  category: team
+  question: Which team averaged the most possession at Euro 2024?
+  type: top1
+  sql: >
+    SELECT team AS name FROM team_matches JOIN matches USING (match_id)
+    WHERE competition = 'UEFA Euro' GROUP BY team ORDER BY AVG(possession_pct) DESC LIMIT 1
+
+- id: q19
+  category: team
+  question: Which team made the most pressures per match at the 2022 World Cup?
+  type: top1
+  sql: >
+    SELECT team AS name FROM team_matches JOIN matches USING (match_id)
+    WHERE competition = 'FIFA World Cup' GROUP BY team ORDER BY AVG(pressures) DESC LIMIT 1
+
+- id: q20
+  category: team
+  question: Among teams that played at least five matches at Euro 2024, which conceded the least xG per match?
+  type: top1
+  sql: >
+    SELECT team AS name FROM team_matches JOIN matches USING (match_id)
+    WHERE competition = 'UEFA Euro' GROUP BY team HAVING COUNT(*) >= 5
+    ORDER BY AVG(xg_conceded) ASC LIMIT 1
+
+- id: q21
+  category: match
+  question: Which team recorded the highest xG in a single match across both tournaments?
+  type: top1
+  sql: SELECT team AS name FROM team_matches ORDER BY xg DESC LIMIT 1
+
+- id: q22
+  category: match
+  question: Who scored hat-tricks in a single match across the two tournaments?
+  type: set
+  sql: >
+    SELECT DISTINCT p.display_name AS name FROM player_matches pm JOIN players p USING (player_id)
+    WHERE pm.goals >= 3
+
+- id: q23
+  category: match
+  question: How many goals were scored in total at the 2022 World Cup, not counting penalty shoot-outs?
+  type: number
+  sql: SELECT SUM(home_score + away_score) AS value FROM matches WHERE competition = 'FIFA World Cup'
+
+- id: q24
+  category: match
+  question: How many group-stage matches at Euro 2024 ended in a draw?
+  type: number
+  sql: >
+    SELECT COUNT(*) AS value FROM matches WHERE competition = 'UEFA Euro'
+    AND stage = 'Group Stage' AND home_score = away_score
+
+- id: q25
+  category: multi_step
+  question: Who scored the most goals in the knockout rounds of the 2022 World Cup?
+  type: set
+  sql: >
+    WITH ko AS (
+      SELECT pm.player_id, SUM(pm.goals) AS g FROM player_matches pm JOIN matches m USING (match_id)
+      WHERE m.competition = 'FIFA World Cup' AND m.stage <> 'Group Stage' GROUP BY pm.player_id)
+    SELECT p.display_name AS name FROM ko JOIN players p USING (player_id)
+    WHERE g = (SELECT MAX(g) FROM ko)
+
+- id: q26
+  category: multi_step
+  question: Which England player played the most minutes at Euro 2024?
+  type: set
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'UEFA Euro' AND team = 'England'
+    AND minutes = (SELECT MAX(minutes) FROM player_season WHERE competition = 'UEFA Euro' AND team = 'England')
+
+- id: q27
+  category: multi_step
+  question: Who outperformed their non-penalty xG by the most at the 2022 World Cup, measured as non-penalty goals minus npxG?
+  type: top1
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'FIFA World Cup'
+    ORDER BY (goals - penalty_goals - npxg) DESC LIMIT 1
+
+- id: q28
+  category: multi_step
+  question: At Euro 2024, who created more chances (key passes), Lamine Yamal or Jamal Musiala?
+  type: top1
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'UEFA Euro'
+    AND display_name IN ('Lamine Yamal', 'Jamal Musiala') ORDER BY key_passes DESC LIMIT 1
+
+- id: q29
+  category: multi_step
+  question: Who completed the most passes into the penalty area at the 2022 World Cup?
+  type: set
+  sql: >
+    SELECT display_name AS name FROM player_season WHERE competition = 'FIFA World Cup'
+    AND passes_into_box = (SELECT MAX(passes_into_box) FROM player_season WHERE competition = 'FIFA World Cup')
+
+- id: q30
+  category: unanswerable
+  question: Who won the Golden Boot at the 2018 World Cup?
+  type: unanswerable
+
+- id: q31
+  category: unanswerable
+  question: What is Jude Bellingham's current market value?
+  type: unanswerable
+
+- id: q32
+  category: unanswerable
+  question: How many goals did Erling Haaland score at Euro 2024?
+  type: unanswerable
+
+- id: q33
+  category: unanswerable
+  question: Which player covered the most distance (km run) at the 2022 World Cup?
+  type: unanswerable
