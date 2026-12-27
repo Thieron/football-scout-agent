@@ -48,7 +48,7 @@ def test_agent_round_trip_through_sdk(db):
         return httpx.Response(200, json=replies[len(bodies) - 1])
 
     client = anthropic.Anthropic(api_key="test-key", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
-    agent = ScoutAgent(db, client=client, settings=Settings())
+    agent = ScoutAgent(db, client=client, settings=Settings(provider="anthropic"))
     result = agent.run("Who scored most?")
 
     assert result.error is None and result.entities == ["Alfa Striker"]
@@ -67,5 +67,5 @@ def test_missing_credentials_is_a_clear_error(db, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", "/nonexistent")  # no `ant auth login` profile either
     client = anthropic.Anthropic(api_key=None)
-    result = ScoutAgent(db, client=client, settings=Settings()).run("q")
+    result = ScoutAgent(db, client=client, settings=Settings(provider="anthropic")).run("q")
     assert result.error and "credentials" in result.error

@@ -13,7 +13,7 @@ check-gold:
 	scout eval --check-gold
 
 eval:
-	scout eval --workers 4
+	scout eval
 
 app:
 	streamlit run app/streamlit_app.py

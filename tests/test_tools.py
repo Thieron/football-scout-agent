@@ -1,6 +1,6 @@
 import json
 
-from scout_agent.tools import TOOLS, ToolExecutor, normalize_name
+from scout_agent.tools import TOOLS, ToolExecutor, normalize_name, validate_input
 
 
 def test_normalize_name():
@@ -42,3 +42,20 @@ def test_tool_schemas_are_strict():
         assert tool["strict"] is True
         assert schema["additionalProperties"] is False
         assert set(schema["required"]) == set(schema["properties"])
+
+
+def test_validate_input_accepts_good_answers_and_drops_extra_fields():
+    good = {"answer": "x", "answerable": True, "entities": ["A"], "value": None, "confidence": 0.9}
+    clean, problem = validate_input("submit_answer", good)
+    assert problem is None and "confidence" not in clean
+
+
+def test_validate_input_reports_every_problem():
+    _, problem = validate_input("submit_answer", {"answer": "x", "answerable": 1, "entities": "A", "value": True})
+    assert "'answerable' must be boolean" in problem
+    assert "'entities' must be array of string" in problem
+    assert "'value' must be number or null" in problem  # a bool is not a number
+    _, problem = validate_input("run_sql", {"query": 42})
+    assert "'query' must be string" in problem and "purpose" not in problem  # purpose has a default
+    assert validate_input("run_sql", {"query": "SELECT 1"}) == ({"query": "SELECT 1", "purpose": ""}, None)
+    assert validate_input("nope", {})[1].startswith("Unknown tool")

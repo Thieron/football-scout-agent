@@ -22,23 +22,56 @@ def _load_dotenv(path: Path = Path(".env")) -> None:
             os.environ.setdefault(key.strip(), value)
 
 
+PROVIDERS = ("ollama", "anthropic")
+DEFAULT_MODELS = {
+    # A widely used open model with tool calling that fits in about 6 GB of memory.
+    # Try others with SCOUT_MODEL (e.g. qwen3:4b on smaller machines, llama3.1:8b).
+    "ollama": "qwen3:8b",
+    "anthropic": "claude-opus-5-5",
+}
+
+
+def _flag(value: str | None) -> bool | None:
+    if value is None or value.strip() == "":
+        return None
+    return value.strip().lower() not in ("0", "false", "no", "off")
+
+
 @dataclass(frozen=True)
 class Settings:
-    model: str = "claude-opus-5-5"
-    effort: str = "medium"
+    provider: str = "ollama"
+    # Empty means the provider's default from DEFAULT_MODELS.
+    model: str = ""
+    effort: str = "medium"  # Claude only
     db_path: Path = Path("data/scout.db")
     max_steps: int = 12
-    use_fallbacks: bool = True
+    use_fallbacks: bool = True  # Claude only
+    temperature: float = 0.0  # Ollama only; 0 keeps eval runs repeatable
+    ollama_url: str = "http://localhost:11434"
+    ollama_num_ctx: int = 16384
+    ollama_timeout: float = 600.0
+    ollama_think: bool | None = None  # None leaves thinking at the model's default
+
+    def __post_init__(self) -> None:
+        if not self.model:
+            object.__setattr__(self, "model", DEFAULT_MODELS.get(self.provider, ""))
 
     @classmethod
     def from_env(cls) -> "Settings":
         _load_dotenv()
+        env = os.environ
         return cls(
-            model=os.environ.get("SCOUT_MODEL", cls.model),
-            effort=os.environ.get("SCOUT_EFFORT", cls.effort),
-            db_path=Path(os.environ.get("SCOUT_DB", str(cls.db_path))),
-            max_steps=int(os.environ.get("SCOUT_MAX_STEPS", cls.max_steps)),
-            use_fallbacks=os.environ.get("SCOUT_FALLBACKS", "1") not in ("0", "false", "no"),
+            provider=env.get("SCOUT_PROVIDER", cls.provider).strip().lower(),
+            model=env.get("SCOUT_MODEL", ""),
+            effort=env.get("SCOUT_EFFORT", cls.effort),
+            db_path=Path(env.get("SCOUT_DB", str(cls.db_path))),
+            max_steps=int(env.get("SCOUT_MAX_STEPS", cls.max_steps)),
+            use_fallbacks=_flag(env.get("SCOUT_FALLBACKS")) is not False,
+            temperature=float(env.get("SCOUT_TEMPERATURE", cls.temperature)),
+            ollama_url=env.get("SCOUT_OLLAMA_URL", cls.ollama_url),
+            ollama_num_ctx=int(env.get("SCOUT_OLLAMA_NUM_CTX", cls.ollama_num_ctx)),
+            ollama_timeout=float(env.get("SCOUT_OLLAMA_TIMEOUT", cls.ollama_timeout)),
+            ollama_think=_flag(env.get("SCOUT_OLLAMA_THINK")),
         )
 
 
@@ -52,7 +85,9 @@ PRICES: dict[str, tuple[float, float, float, float]] = {
 }
 
 
-def estimate_cost(model: str, usage: dict[str, int]) -> float | None:
+def estimate_cost(model: str, usage: dict[str, int], provider: str = "anthropic") -> float | None:
+    if provider == "ollama":
+        return 0.0  # local models cost nothing per token
     price = PRICES.get(model)
     if price is None:
         return None

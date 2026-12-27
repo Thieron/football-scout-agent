@@ -91,6 +91,67 @@ SUBMIT_ANSWER = {
 
 TOOLS: list[dict[str, Any]] = [SEARCH_PLAYERS, RUN_SQL, SUBMIT_ANSWER]
 TERMINAL_TOOL = SUBMIT_ANSWER["name"]
+_SCHEMAS = {t["name"]: t["input_schema"] for t in TOOLS}
+# Fields that only describe the call. A local model that leaves one out gets a default
+# rather than an error, so it doesn't spend a whole step on a retry.
+_DEFAULTS = {"run_sql": {"purpose": ""}}
+
+
+def _type_ok(value: Any, spec: dict) -> bool:
+    types = spec.get("type")
+    types = types if isinstance(types, list) else [types]
+    for t in types:
+        if t == "string" and isinstance(value, str):
+            return True
+        if t == "boolean" and isinstance(value, bool):
+            return True
+        if t == "number" and isinstance(value, (int, float)) and not isinstance(value, bool):
+            return True
+        if t == "null" and value is None:
+            return True
+        if t == "array" and isinstance(value, list):
+            items = spec.get("items")
+            return items is None or all(_type_ok(v, items) for v in value)
+        if t == "object" and isinstance(value, dict):
+            return True
+    return False
+
+
+def _type_name(spec: dict) -> str:
+    types = spec.get("type")
+    types = types if isinstance(types, list) else [types]
+    names = []
+    for t in types:
+        if t == "array" and spec.get("items"):
+            names.append(f"array of {_type_name(spec['items'])}")
+        else:
+            names.append(str(t))
+    return " or ".join(names)
+
+
+def validate_input(name: str, tool_input: Any) -> tuple[dict, str | None]:
+    """Check a tool call against its schema.
+
+    Claude enforces the schemas itself (``strict: true``), but local models have no
+    strict mode and sometimes send a missing field or a string where a boolean
+    belongs. Returns (cleaned input, error message for the model or None). Unknown
+    extra fields are dropped rather than rejected.
+    """
+    schema = _SCHEMAS.get(name)
+    if schema is None:
+        return {}, f"Unknown tool: {name}. Available tools: {', '.join(_SCHEMAS)}."
+    if not isinstance(tool_input, dict):
+        return {}, f"Error: {name} input must be a JSON object."
+    props = schema["properties"]
+    tool_input = {**_DEFAULTS.get(name, {}), **tool_input}
+    problems = [f"missing field '{f}'" for f in schema.get("required", []) if f not in tool_input]
+    for key, value in tool_input.items():
+        if key in props and not _type_ok(value, props[key]):
+            problems.append(f"'{key}' must be {_type_name(props[key])}, got {json.dumps(value, ensure_ascii=False)[:60]}")
+    clean = {k: v for k, v in tool_input.items() if k in props}
+    if problems:
+        return clean, f"Error: invalid {name} input: {'; '.join(problems)}. Call {name} again with corrected input."
+    return clean, None
 
 
 class ToolExecutor:
@@ -137,6 +198,9 @@ class ToolExecutor:
 
     def execute(self, name: str, tool_input: dict) -> tuple[str, bool]:
         """Return (content, is_error)."""
+        tool_input, problem = validate_input(name, tool_input)
+        if problem:
+            return problem, True
         try:
             if name == "search_players":
                 return self.search_players(tool_input["name"]), False
