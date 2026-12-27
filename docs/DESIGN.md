@@ -51,9 +51,11 @@ says "not in the data", so those questions test for that behaviour directly.
 
 ## Next steps
 
-1. Run the eval across models and effort levels and chart accuracy against cost and latency.
-2. Error analysis on failures, grouped by cause (wrong metric, missing filter, name resolution).
-3. Add club data (StatsBomb has several open league seasons) and a "find similar players" tool using
+The first local eval and an error analysis are in the README (qwen3:8b went from 23/33 to 27/33 after prompt fixes). Not built yet:
+
+1. Run the eval across more models and effort levels and chart accuracy against cost and latency.
+2. Add club data (StatsBomb has several open league seasons) and a "find similar players" tool using
    cosine similarity over per-90 profiles.
-4. Multi-turn chat with follow-ups ("now only defenders").
-5. Deploy the demo (Streamlit Community Cloud or a small container) with a spend limit on the API key.
+3. Multi-turn chat with follow-ups ("now only defenders").
+4. Deploy the demo (Streamlit Community Cloud) with a replay mode that shows saved runs, so it needs no
+   model or API key.
