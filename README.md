@@ -10,7 +10,7 @@ What this project demonstrates:
 - **Data engineering:** an ETL that turns about 420,000 raw StatsBomb events into a compact SQLite database of per-player and per-team match stats, with derived metrics (progressive passes, per-90 rates).
 - **Evaluation:** 33 questions across 7 categories, graded deterministically against gold SQL, with accuracy, latency, tool-call and cost reporting.
 - **Safety:** the model's SQL runs in four layers of sandboxing (read-only file, single-statement check, SQLite authorizer, query timeout).
-- **Engineering hygiene:** 74 offline unit tests (including round trips through a fake Ollama server and through the real Anthropic SDK with mocked HTTP), CI, typed dataclasses, no secrets in code.
+- **Engineering hygiene:** 79 offline unit tests (including round trips through a fake Ollama server and through the real Anthropic SDK with mocked HTTP), CI, typed dataclasses, no secrets in code.
 
 ---
 
@@ -116,12 +116,21 @@ Each run writes `results/latest_report.md` (summary and per-question table) and 
 
 ### Results
 
-<!-- Replace this table with the numbers from results/latest_report.md after your first run. -->
-
 | Backend | Model | Accuracy | Median latency | Mean tool calls | Cost (33 questions) |
 |---|---|---|---|---|---|
-| ollama | qwen3:8b | _run `make eval`_ | | | $0 |
+| ollama | qwen3:8b (temperature 0, num_ctx 16384) | **23/33 (70%)** | 21.7 s | 2.7 | $0 |
 | anthropic | claude-opus-5-5 (effort medium) | _not run_ | | | |
+
+By category (qwen3:8b, run 20261227T223311Z): lookup 5/5 · ranking 5/6 · per90 4/5 · match 3/4 · multi_step 2/5 · team 0/4 · unanswerable 4/4. Run on a laptop; the thinking setting wasn't recorded for this run (reports now include it).
+
+Likely causes, from reading the failures against the gold queries and the prompt (not yet confirmed from the traces):
+
+- **Team questions (0/4):** `team_matches` has no `competition` column, and the prompt never said to join `matches` to pick a tournament. Twice the model said the data couldn't answer. Its Spain answer for possession matches an average over both tournaments (Portugal leads at Euro 2024 alone). For the xG-conceded question it submitted no `entities` at all (France was the answer).
+- **Ties (q26, q29):** four England players share the most minutes at Euro 2024 and two players share the most passes into the box at the 2022 World Cup; the model named one of each. Nothing in the question says "joint", and the prompt didn't ask it to check for ties.
+- **Stages (q24, q25):** the prompt didn't list `matches.stage` values, so "knockout rounds" read as unanswerable and the draw count came back without a `value`.
+- **Wrong metric (q07, q15):** neither answer fits the asked-for column (Mbappé leads completed dribbles; Lautaro Martínez leads npxG per 90 among forwards with 270+ minutes), which points to a different column or a dropped filter. The run's trace file shows which.
+
+The prompt now covers all four (team joins with an example query, stage names, ties, filling `entities` and `value`). Rerun `scout eval` to measure the effect.
 
 Run the same set across local models with `scout --model llama3.1:8b eval` to compare accuracy and latency at no cost. With an API key, `scout --provider anthropic eval` adds Claude to the comparison.
 
@@ -135,7 +144,7 @@ cd football-scout-agent
 python -m venv .venv && source .venv/bin/activate
 make install          # pip install -e ".[dev,app]"
 make data             # download StatsBomb data and build data/scout.db
-make test             # 74 offline tests, no model or API key needed
+make test             # 79 offline tests, no model or API key needed
 ```
 
 ### Run on a local model (free, the default)
