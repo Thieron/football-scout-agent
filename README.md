@@ -1,5 +1,7 @@
 # ⚽ Scout Agent
 
+[![CI](https://github.com/Thieron/football-scout-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Thieron/football-scout-agent/actions/workflows/ci.yml)
+
 **An LLM agent that answers football scouting questions by writing SQL over real match event data, with an evaluation harness that grades it against a fixed answer key.**
 
 Ask *"Which midfielders pressed the most per 90 at the 2022 World Cup?"* and the agent looks up the schema, resolves player names, writes and runs SQL against 115 matches of StatsBomb event data, fixes its own query errors, and answers with the numbers and the queries behind them.
@@ -116,23 +118,36 @@ Each run writes `results/latest_report.md` (summary and per-question table) and 
 
 ### Results
 
+All runs on a laptop with Ollama, temperature 0, `num_ctx` 16384.
+
 | Backend | Model | Accuracy | Median latency | Mean tool calls | Cost (33 questions) |
 |---|---|---|---|---|---|
-| ollama | qwen3:8b (temperature 0, num_ctx 16384) | **23/33 (70%)** | 21.7 s | 2.7 | $0 |
+| ollama | qwen3:8b, thinking off | **27/33 (82%)** | 20.4 s | 1.9 | $0 |
+| ollama | qwen3:8b, before the prompt fixes (thinking setting not recorded) | 23/33 (70%) | 21.7 s | 2.7 | $0 |
 | anthropic | claude-opus-5-5 (effort medium) | _not run_ | | | |
 
-By category (qwen3:8b, run 20261227T223311Z): lookup 5/5 · ranking 5/6 · per90 4/5 · match 3/4 · multi_step 2/5 · team 0/4 · unanswerable 4/4. Run on a laptop; the thinking setting wasn't recorded for this run (reports now include it).
+| Category | Before prompt fixes | After |
+|---|---|---|
+| lookup | 5/5 | 3/5 |
+| ranking | 5/6 | 5/6 |
+| per90 | 4/5 | 4/5 |
+| team | 0/4 | **4/4** |
+| match | 3/4 | 3/4 |
+| multi_step | 2/5 | **4/5** |
+| unanswerable | 4/4 | 4/4 |
 
-Likely causes, from reading the failures against the gold queries and the prompt (not yet confirmed from the traces):
+Runs 20261227T223311Z (before) and 20261227T231119Z (after).
 
-- **Team questions (0/4):** `team_matches` has no `competition` column, and the prompt never said to join `matches` to pick a tournament. Twice the model said the data couldn't answer. Its Spain answer for possession matches an average over both tournaments (Portugal leads at Euro 2024 alone). For the xG-conceded question it submitted no `entities` at all (France was the answer).
-- **Ties (q26, q29):** four England players share the most minutes at Euro 2024 and two players share the most passes into the box at the 2022 World Cup; the model named one of each. Nothing in the question says "joint", and the prompt didn't ask it to check for ties.
-- **Stages (q24, q25):** the prompt didn't list `matches.stage` values, so "knockout rounds" read as unanswerable and the draw count came back without a `value`.
-- **Wrong metric (q07, q15):** neither answer fits the asked-for column (Mbappé leads completed dribbles; Lautaro Martínez leads npxG per 90 among forwards with 270+ minutes), which points to a different column or a dropped filter. The run's trace file shows which.
+**What changed between the two runs.** The first run failed every team question: `team_matches` has no `competition` column, and the prompt never said to join `matches` to pick a tournament, so the model either said the data couldn't answer or averaged over both tournaments. It also named one player where several tied, and didn't know the `matches.stage` values, so "knockout rounds" looked unanswerable. The system prompt now explains the team join with an example query, lists the stage names, asks the model to check for ties, and asks it to always fill `entities` and `value`. Team questions went from 0/4 to 4/4 and multi-step from 2/5 to 4/5.
 
-The prompt now covers all four (team joins with an example query, stage names, ties, filling `entities` and `value`). Rerun `scout eval` to measure the effect.
+**What still fails (after the fixes):**
 
-Run the same set across local models with `scout --model llama3.1:8b eval` to compare accuracy and latency at no cost. With an API key, `scout --provider anthropic eval` adds Claude to the comparison.
+- **q03, q05 (lookups):** Livaković's saves came back as 12 instead of 24, and Cristiano Ronaldo's combined goals (1) came back with no `value`. Both passed before the prompt changes, so the longer prompt may have changed how the model queries these; the run's trace file shows the SQL it wrote.
+- **q10, q26 (ties):** five players share the most assists at the 2022 World Cup and four England players share the most minutes at Euro 2024. The model still named one (q10) or none of the tied players (q26), even with the new tie note.
+- **q13 (per-90 filter):** named Fabian Schär (7.39 progressive passes per 90) instead of Alexander Bah (8.20, with 296 minutes), which points to a different minutes filter or ranking by total.
+- **q23 (definition):** 169 goals instead of 172. 169 is the sum of goals credited to players, which leaves out the tournament's 3 own goals; the gold answer adds up match scores.
+
+To compare other models, run the same set with `scout --model llama3.1:8b eval` (free) or, with an API key, `scout --provider anthropic eval`.
 
 ## Setup
 
@@ -147,6 +162,8 @@ make data             # download StatsBomb data and build data/scout.db
 make test             # 79 offline tests, no model or API key needed
 ```
 
+On Windows (PowerShell), activate with `.venv\Scripts\Activate.ps1`. If `make` isn't installed, run the commands behind each target directly: `pip install -e ".[dev,app]"`, `python -m scout_agent.etl --out data/scout.db` and `python -m pytest -q`.
+
 ### Run on a local model (free, the default)
 
 1. Install [Ollama](https://ollama.com/download) and start it (the desktop app starts it for you, or run `ollama serve`).
@@ -158,6 +175,8 @@ make test             # 79 offline tests, no model or API key needed
 
    On a machine with less memory, try `qwen3:4b` and set `SCOUT_MODEL=qwen3:4b`. Other tool-calling models, such as `llama3.1:8b`, work the same way.
 3. Ask a question: `scout ask "Who scored the most goals at Euro 2024?" --trace`.
+
+The results above used `SCOUT_OLLAMA_THINK=0` (thinking off), which keeps qwen3:8b at about 20 seconds a question on a laptop. Each eval report records the thinking setting it ran with.
 
 Nothing else to configure: the agent talks to Ollama at `http://localhost:11434` unless you set `SCOUT_OLLAMA_URL`.
 
@@ -188,6 +207,23 @@ make app                         # Streamlit demo at http://localhost:8501
 The demo has two tabs: **Ask**, which shows the answer, tool calls, latency, tokens and cost, with an expandable trace of every SQL query and its results; and **Explore the data**, a filterable player table that works without any model. The sidebar switches between the local model and the Claude API.
 
 Settings come from environment variables (see `.env.example`): `SCOUT_PROVIDER`, `SCOUT_MODEL`, `SCOUT_DB`, `SCOUT_MAX_STEPS`, `SCOUT_TEMPERATURE`; for Ollama `SCOUT_OLLAMA_URL`, `SCOUT_OLLAMA_NUM_CTX`, `SCOUT_OLLAMA_THINK`, `SCOUT_OLLAMA_TIMEOUT`; for Claude `SCOUT_EFFORT`, `SCOUT_FALLBACKS`.
+
+## Known limitations and future work
+
+This project is finished as it stands. What it doesn't do yet:
+
+- **Small samples:** two international tournaments only, so players have at most seven matches and per-90 rankings are noisy.
+- **One local model measured:** only qwen3:8b has been run through the eval; Claude and other open models are wired up but not measured.
+- **Remaining failure patterns:** ties are still the weakest spot, plus a few lookups and definitions (see Results).
+
+Ideas that were planned but not built:
+
+1. **Find similar players:** a tool that ranks players by cosine similarity over standardized per-90 profiles within a position group.
+2. **Club seasons:** StatsBomb's open 2015/16 league seasons, starting with the Premier League, for bigger samples.
+3. **Follow-up questions in the demo:** multi-turn chat ("now only defenders").
+4. **Free public demo with a replay mode:** a hosted Streamlit app that replays saved eval traces instead of calling a model.
+
+More design notes are in `docs/DESIGN.md`.
 
 ## SQL safety
 
