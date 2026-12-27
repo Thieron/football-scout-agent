@@ -1,8 +1,16 @@
 name: CI
 
+# Run once per push: pushes to main run here, and pushes to a pull request
+# branch run through the pull_request event only.
 on:
   push:
+    branches: [main]
   pull_request:
+
+# A newer push to the same branch or pull request cancels the older run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -16,6 +24,13 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Unit tests (offline, no API key needed)
         run: python -m pytest -q
+      # The StatsBomb open data for these competitions doesn't change, so keep
+      # the downloads between runs instead of fetching them every time.
+      - name: Cache StatsBomb downloads
+        uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: statsbomb-raw-wc2022-euro2024-v1
       - name: Build the database from StatsBomb open data
         run: python -m scout_agent.etl --competitions wc2022,euro2024 --out data/scout.db
       - name: Check every eval question has a valid gold answer
