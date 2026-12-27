@@ -115,7 +115,7 @@ Run the same set across models and effort levels with `scout --model claude-sonn
 Requires Python 3.10+.
 
 ```bash
-git clone https://github.com/<you>/football-scout-agent.git
+git clone https://github.com/Thieron/football-scout-agent.git
 cd football-scout-agent
 python -m venv .venv && source .venv/bin/activate
 make install          # pip install -e ".[dev,app]"
