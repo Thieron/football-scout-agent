@@ -56,6 +56,17 @@ def cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def eval_settings_note(settings: Settings) -> str:
+    """The settings line in the eval report header, so every run says how it was configured."""
+    if settings.provider == "anthropic":
+        return f"· effort `{settings.effort}`"
+    think = {True: "on", False: "off", None: "model default"}[settings.ollama_think]
+    return (
+        f"· {settings.provider} · temperature {settings.temperature} · num_ctx {settings.ollama_num_ctx}"
+        f" · thinking {think}"
+    )
+
+
 def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     from .db import ScoutDB
     from .evals import check_gold, load_questions, run_eval, summarize, write_report
@@ -104,10 +115,7 @@ def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
             mark = "PASS" if row["passed"] else "FAIL"
             print(f"{mark} {row['id']} [{row['category']}] {row['reason']}", file=sys.stderr)
 
-    if settings.provider == "anthropic":
-        note = f"· effort `{settings.effort}`"
-    else:
-        note = f"· {settings.provider} · temperature {settings.temperature} · num_ctx {settings.ollama_num_ctx}"
+    note = eval_settings_note(settings)
     print(f"Running {len(questions)} questions on {settings.provider}:{settings.model} ({note[2:]})...", file=sys.stderr)
     workers = args.workers or (4 if settings.provider == "anthropic" else 1)
     rows = run_eval(questions, db, make_agent, workers=workers, on_result=progress)

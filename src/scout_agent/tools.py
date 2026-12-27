@@ -76,7 +76,8 @@ SUBMIT_ANSWER = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "Players or teams the answer names, ranked as in the answer, spelled exactly "
-                "as display_name / team appear in the database. Empty if none.",
+                "as display_name / team appear in the database. Include every player or team tied for "
+                "the top. Empty only if the answer names nobody.",
             },
             "value": {
                 "type": ["number", "null"],
