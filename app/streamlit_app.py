@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from scout_agent.agent import ScoutAgent
-from scout_agent.config import Settings
+from scout_agent.config import DEFAULT_MODELS, PROVIDERS, Settings
 from scout_agent.db import ScoutDB
 
 EXAMPLES = [
@@ -48,19 +48,36 @@ settings = Settings.from_env()
 
 with st.sidebar:
     st.header("Settings")
-    model = st.selectbox(
-        "Model",
-        ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-        index=0,
-        help="Opus is the most accurate; Sonnet and Haiku are cheaper and faster.",
+    provider = st.radio(
+        "Model backend",
+        list(PROVIDERS),
+        index=list(PROVIDERS).index(settings.provider) if settings.provider in PROVIDERS else 0,
+        format_func={"ollama": "Local model (Ollama, free)", "anthropic": "Claude API"}.get,
     )
-    effort = st.select_slider("Effort", ["low", "medium", "high"], value=settings.effort)
+    if provider == "ollama":
+        model = st.text_input(
+            "Ollama model",
+            value=settings.model if settings.provider == "ollama" else DEFAULT_MODELS["ollama"],
+            help="Any model you have pulled with `ollama pull` that supports tool calling.",
+        )
+        effort = settings.effort
+    else:
+        model = st.selectbox(
+            "Model",
+            ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+            index=0,
+            help="Opus is the most accurate; Sonnet and Haiku are cheaper and faster.",
+        )
+        effort = st.select_slider("Effort", ["low", "medium", "high"], value=settings.effort)
     st.divider()
     st.caption(
         "Data: StatsBomb open data for the FIFA World Cup 2022 (64 matches) and UEFA Euro 2024 "
         "(51 matches), aggregated into per-player and per-team match stats."
     )
-    if not os.environ.get("ANTHROPIC_API_KEY") and not os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+    if provider == "ollama":
+        st.info(f"Runs on your machine through Ollama at {settings.ollama_url}. Start it with "
+                "`ollama serve` and pull the model first. The Explore tab works without a model.")
+    elif not os.environ.get("ANTHROPIC_API_KEY") and not os.environ.get("ANTHROPIC_AUTH_TOKEN"):
         st.info("No ANTHROPIC_API_KEY found. If you used `ant auth login`, you're set; otherwise "
                 "the Ask tab needs a key. The Explore tab works without one.")
 
@@ -86,7 +103,7 @@ with ask_tab:
 
     question = st.text_input("Your question", key="question", placeholder=EXAMPLES[0])
     if st.button("Ask", type="primary", disabled=not question):
-        agent = ScoutAgent(db, settings=replace(settings, model=model, effort=effort))
+        agent = ScoutAgent(db, settings=replace(settings, provider=provider, model=model, effort=effort))
         with st.spinner("Querying the data..."):
             result = agent.run(question)
 
@@ -102,7 +119,8 @@ with ask_tab:
         m1.metric("Tool calls", result.tool_calls)
         m2.metric("Latency", f"{result.latency_s:.1f}s")
         m3.metric("Tokens", f"{sum(result.usage.values()):,}")
-        m4.metric("Est. cost", f"${result.cost_usd:.3f}" if result.cost_usd is not None else "n/a")
+        m4.metric("Est. cost", f"${result.cost_usd:.3f}" if result.cost_usd is not None else "n/a",
+                  help="Local models cost nothing per token." if result.provider == "ollama" else None)
 
         with st.expander("How the agent got there", expanded=False):
             for step in result.steps:

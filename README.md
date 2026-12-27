@@ -6,11 +6,11 @@ Ask *"Which midfielders pressed the most per 90 at the 2022 World Cup?"* and the
 
 What this project demonstrates:
 
-- **Tool use / agents:** a hand-written agent loop on the Claude API with three strict-schema tools (player search, sandboxed SQL, structured final answer).
+- **Tool use / agents:** a hand-written agent loop with three tools (player search, sandboxed SQL, structured final answer) behind a small backend interface, so the same loop runs **free on a local open model through Ollama** or on the Claude API.
 - **Data engineering:** an ETL that turns about 420,000 raw StatsBomb events into a compact SQLite database of per-player and per-team match stats, with derived metrics (progressive passes, per-90 rates).
 - **Evaluation:** 33 questions across 7 categories, graded deterministically against gold SQL, with accuracy, latency, tool-call and cost reporting.
 - **Safety:** the model's SQL runs in four layers of sandboxing (read-only file, single-statement check, SQLite authorizer, query timeout).
-- **Engineering hygiene:** 58 offline unit tests (including a round trip through the real SDK with mocked HTTP), CI, typed dataclasses, no secrets in code.
+- **Engineering hygiene:** 74 offline unit tests (including round trips through a fake Ollama server and through the real Anthropic SDK with mocked HTTP), CI, typed dataclasses, no secrets in code.
 
 ---
 
@@ -19,8 +19,11 @@ What this project demonstrates:
 ```mermaid
 flowchart LR
     U[User question] --> A[ScoutAgent loop]
-    A -->|messages + tools| C[Claude API]
-    C -->|tool_use| A
+    A -->|messages + tools| B{Backend}
+    B --> O[Ollama: local open model]
+    B --> C[Claude API]
+    O -->|tool calls| A
+    C -->|tool calls| A
     A --> T{Tool}
     T -->|search_players| DB[(SQLite: scout.db)]
     T -->|run_sql| G[SQL guard] --> DB
@@ -32,14 +35,27 @@ flowchart LR
 ```
 
 1. **ETL** (`src/scout_agent/etl.py`) downloads StatsBomb open data for the FIFA World Cup 2022 and UEFA Euro 2024 and aggregates events into four tables (`matches`, `players`, `player_matches`, `team_matches`) plus a `player_season` view with totals and per-90 rates.
-2. **Agent** (`src/scout_agent/agent.py`) sends the question, the schema and domain notes to Claude. Claude calls tools; the loop executes them and returns the results until Claude calls `submit_answer`. Every step is recorded (reasoning summary, SQL, rows, timing, tokens).
+2. **Agent** (`src/scout_agent/agent.py`) sends the question, the schema and domain notes to the model. The model calls tools; the loop executes them and returns the results until the model calls `submit_answer`. Every step is recorded (reasoning, SQL, rows, timing, tokens). The model call goes through a backend (`src/scout_agent/backends.py`) that turns each provider's response into the same shape: text, tool calls, thinking, token counts and stop reason.
 3. **Tools** (`src/scout_agent/tools.py`):
    - `search_players`: accent- and case-insensitive search over common and full legal names ("rodri" finds *Rodrigo Hernández Cascante*).
    - `run_sql`: one read-only `SELECT`, max 50 rows; errors go back to the model so it can fix its query.
    - `submit_answer`: a strict schema (`answer`, `answerable`, `entities`, `value`) so answers can be graded by code, not by eye.
 4. **Eval** (`src/scout_agent/evals.py`) runs the question set in parallel and grades each answer.
 
-### Claude API features used
+### Model backends
+
+Set `SCOUT_PROVIDER` (or pass `--provider`) to pick one.
+
+| | `ollama` (default) | `anthropic` |
+|---|---|---|
+| Runs | on your machine | on the Claude API |
+| Cost | $0 | per token (estimated in every report) |
+| Default model | `qwen3:8b` | `claude-opus-5-5` |
+| Extra install | [Ollama](https://ollama.com) and a pulled model | `pip install -e ".[claude]"` and an API key |
+
+The Ollama backend calls Ollama's local `/api/chat` endpoint with the standard library (no extra Python dependency). It sets the context window (`num_ctx`) to 16k tokens, because Ollama's default is small enough that the system prompt plus a few SQL results would be cut off without an error, and uses temperature 0 so eval runs are repeatable. Local models have no strict-schema mode, so every tool call is checked against its schema in `tools.py`: a missing field or a wrong type (say `"answerable": "yes"`) goes back to the model as a short error so it can call the tool again.
+
+### Claude API features used (`anthropic` backend)
 
 | Feature | Why |
 |---|---|
@@ -102,13 +118,12 @@ Each run writes `results/latest_report.md` (summary and per-question table) and 
 
 <!-- Replace this table with the numbers from results/latest_report.md after your first run. -->
 
-| Model | Effort | Accuracy | Median latency | Mean tool calls | Est. cost (33 questions) |
+| Backend | Model | Accuracy | Median latency | Mean tool calls | Cost (33 questions) |
 |---|---|---|---|---|---|
-| claude-opus-5-5 | medium | _run `make eval`_ | | | |
-| claude-sonnet-5-5 | medium | | | | |
-| claude-haiku-5-5 | medium | | | | |
+| ollama | qwen3:8b | _run `make eval`_ | | | $0 |
+| anthropic | claude-opus-5-5 (effort medium) | _not run_ | | | |
 
-Run the same set across models and effort levels with `scout --model claude-sonnet-5-5 eval` to show the accuracy, cost and latency trade-off.
+Run the same set across local models with `scout --model llama3.1:8b eval` to compare accuracy and latency at no cost. With an API key, `scout --provider anthropic eval` adds Claude to the comparison.
 
 ## Setup
 
@@ -120,31 +135,50 @@ cd football-scout-agent
 python -m venv .venv && source .venv/bin/activate
 make install          # pip install -e ".[dev,app]"
 make data             # download StatsBomb data and build data/scout.db
-make test             # 58 offline tests, no API key needed
+make test             # 74 offline tests, no model or API key needed
 ```
 
-Credentials for the Claude API (only needed for `ask`, `eval` and the demo's Ask tab):
+### Run on a local model (free, the default)
+
+1. Install [Ollama](https://ollama.com/download) and start it (the desktop app starts it for you, or run `ollama serve`).
+2. Pull a model that supports tool calling:
+
+   ```bash
+   ollama pull qwen3:8b      # about a 5 GB download
+   ```
+
+   On a machine with less memory, try `qwen3:4b` and set `SCOUT_MODEL=qwen3:4b`. Other tool-calling models, such as `llama3.1:8b`, work the same way.
+3. Ask a question: `scout ask "Who scored the most goals at Euro 2024?" --trace`.
+
+Nothing else to configure: the agent talks to Ollama at `http://localhost:11434` unless you set `SCOUT_OLLAMA_URL`.
+
+### Optional: use the Claude API instead
 
 ```bash
+pip install -e ".[claude]"
 ant auth login        # browser sign-in with the Anthropic CLI, or:
 cp .env.example .env  # and set ANTHROPIC_API_KEY=...
+scout --provider anthropic ask "Who scored the most goals at Euro 2024?"
 ```
+
+Set `SCOUT_PROVIDER=anthropic` in `.env` to make it the default.
 
 ## Usage
 
 ```bash
 scout ask "Who were the best ball-winning midfielders at Euro 2024?" --trace
-scout eval                       # full evaluation, 4 questions at a time
+scout eval                       # full evaluation on the local model, one question at a time
 scout eval --ids q06,q12,q30     # a few questions
-scout eval --check-gold          # print the answer key (no API calls)
-scout --model claude-haiku-5-5 --effort low eval
+scout eval --check-gold          # print the answer key (no model calls)
+scout --model qwen3:4b eval      # another local model
+scout --provider anthropic --model claude-haiku-5-5 --effort low eval --workers 4
 
 make app                         # Streamlit demo at http://localhost:8501
 ```
 
-The demo has two tabs: **Ask**, which shows the answer, tool calls, latency, tokens and cost, with an expandable trace of every SQL query and its results; and **Explore the data**, a filterable player table that works without an API key.
+The demo has two tabs: **Ask**, which shows the answer, tool calls, latency, tokens and cost, with an expandable trace of every SQL query and its results; and **Explore the data**, a filterable player table that works without any model. The sidebar switches between the local model and the Claude API.
 
-Settings come from environment variables (see `.env.example`): `SCOUT_MODEL`, `SCOUT_EFFORT`, `SCOUT_DB`, `SCOUT_MAX_STEPS`, `SCOUT_FALLBACKS`.
+Settings come from environment variables (see `.env.example`): `SCOUT_PROVIDER`, `SCOUT_MODEL`, `SCOUT_DB`, `SCOUT_MAX_STEPS`, `SCOUT_TEMPERATURE`; for Ollama `SCOUT_OLLAMA_URL`, `SCOUT_OLLAMA_NUM_CTX`, `SCOUT_OLLAMA_THINK`, `SCOUT_OLLAMA_TIMEOUT`; for Claude `SCOUT_EFFORT`, `SCOUT_FALLBACKS`.
 
 ## SQL safety
 
@@ -166,8 +200,9 @@ src/scout_agent/
   tools.py      tool schemas and implementations
   prompts.py    system prompt (schema + metric definitions)
   agent.py      the agent loop and result/trace types
+  backends.py   Ollama and Claude API backends behind one interface
   evals.py      gold answers, grading, reports
-  config.py     settings and price table
+  config.py     settings, provider defaults and Claude price table
   cli.py        `scout` command
 app/streamlit_app.py   demo UI
 evals/questions.yaml   evaluation set
@@ -177,7 +212,9 @@ docs/DESIGN.md         design decisions and next steps
 
 ## Cost
 
-Each question takes a few API calls (one per tool-use step). Because the tools and system prompt are cached, most input tokens after the first call are billed at the cache-read rate. A full 33-question run on `claude-opus-5-5` at medium effort should cost a few dollars at most; `scout eval` prints the estimated cost of every run from the token counts, using the price table in `config.py` (check current prices before relying on it).
+On the default local backend, every run is free: reports show $0 and record Ollama's prompt and output token counts instead. Speed depends on your hardware: on a laptop without a GPU, an 8B model is much slower than the API, so start with `--limit` or `--ids` to time a few questions.
+
+On the Claude API, each question takes a few API calls (one per tool-use step). Because the tools and system prompt are cached, most input tokens after the first call are billed at the cache-read rate. A full 33-question run on `claude-opus-5-5` at medium effort should cost a few dollars at most; `scout eval` prints the estimated cost of every run from the token counts, using the price table in `config.py` (check current prices before relying on it).
 
 ## Data attribution
 

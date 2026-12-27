@@ -2,7 +2,8 @@
 
     scout build-db                      # download StatsBomb data and build data/scout.db
     scout ask "Who pressed the most per 90 at Euro 2024?" [--trace]
-    scout eval [--ids q01,q02] [--limit 5] [--workers 4] [--check-gold]
+    scout eval [--ids q01,q02] [--limit 5] [--workers N] [--check-gold]
+    scout --provider anthropic ask "..."   # use the Claude API instead of the local model
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 
-from .config import Settings
+from .config import DEFAULT_MODELS, PROVIDERS, Settings
 
 
 def _print_trace(result) -> None:
@@ -47,7 +48,10 @@ def cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
         print(f"Error: {result.error}", file=sys.stderr)
         return 1
     print(result.answer)
-    cost = f", ~${result.cost_usd:.3f}" if result.cost_usd is not None else ""
+    if result.provider == "ollama":
+        cost = ", local model, $0"
+    else:
+        cost = f", ~${result.cost_usd:.3f}" if result.cost_usd is not None else ""
     print(f"\n({result.tool_calls} tool calls, {result.latency_s}s{cost})", file=sys.stderr)
     return 0
 
@@ -73,24 +77,23 @@ def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
         print(f"\nAll {len(questions)} gold answers computed.")
         return 0
 
-    import anthropic
-
     from .agent import ScoutAgent
+    from .backends import BackendError, make_backend
+    from .prompts import build_system_prompt
+    from .tools import TOOLS
 
-    client = anthropic.Anthropic()
-    # Free pre-flight call: fail fast on missing credentials or a mistyped model name
-    # instead of failing every question.
+    system = build_system_prompt(db.schema_text())
     try:
-        client.models.retrieve(settings.model)
-    except TypeError:
-        print("Error: no Claude API credentials found: run `ant auth login` or set ANTHROPIC_API_KEY.", file=sys.stderr)
+        # Fail fast on a stopped Ollama server, an unpulled model, missing Claude
+        # credentials or a mistyped model name, instead of failing every question.
+        # Free in both cases (no tokens are generated).
+        backend = make_backend(settings, system, TOOLS)
+        backend.check()
+    except BackendError as err:
+        print(f"Error: {err}", file=sys.stderr)
         return 1
-    except anthropic.AuthenticationError:
-        print("Error: the Claude API rejected the credentials.", file=sys.stderr)
-        return 1
-    except anthropic.NotFoundError:
-        print(f"Error: model {settings.model!r} not found.", file=sys.stderr)
-        return 1
+    client = getattr(backend, "client", None)  # one shared Claude client across workers
+
     lock = threading.Lock()
 
     def make_agent():
@@ -101,9 +104,14 @@ def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
             mark = "PASS" if row["passed"] else "FAIL"
             print(f"{mark} {row['id']} [{row['category']}] {row['reason']}", file=sys.stderr)
 
-    print(f"Running {len(questions)} questions on {settings.model} (effort {settings.effort})...", file=sys.stderr)
-    rows = run_eval(questions, db, make_agent, workers=args.workers, on_result=progress)
-    report, jsonl = write_report(rows, Path(args.out), settings_note=f"· effort `{settings.effort}`")
+    if settings.provider == "anthropic":
+        note = f"· effort `{settings.effort}`"
+    else:
+        note = f"· {settings.provider} · temperature {settings.temperature} · num_ctx {settings.ollama_num_ctx}"
+    print(f"Running {len(questions)} questions on {settings.provider}:{settings.model} ({note[2:]})...", file=sys.stderr)
+    workers = args.workers or (4 if settings.provider == "anthropic" else 1)
+    rows = run_eval(questions, db, make_agent, workers=workers, on_result=progress)
+    report, jsonl = write_report(rows, Path(args.out), settings_note=note)
     s = summarize(rows)
     print(f"\nAccuracy {s['passed']}/{s['n']} ({100 * s['accuracy']:.0f}%). Report: {report}  Traces: {jsonl}")
     return 0
@@ -120,8 +128,10 @@ def cmd_build_db(args: argparse.Namespace, settings: Settings) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="scout", description="Football scouting agent over StatsBomb open data.")
-    parser.add_argument("--model", help="Override SCOUT_MODEL")
-    parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], help="Override SCOUT_EFFORT")
+    parser.add_argument("--provider", choices=list(PROVIDERS), help="Override SCOUT_PROVIDER (default ollama)")
+    parser.add_argument("--model", help="Override SCOUT_MODEL (default depends on the provider)")
+    parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"],
+                        help="Override SCOUT_EFFORT (Claude only)")
     parser.add_argument("--db", help="Override SCOUT_DB")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -134,9 +144,10 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--questions", default="evals/questions.yaml")
     p_eval.add_argument("--ids", help="Comma-separated question ids")
     p_eval.add_argument("--limit", type=int)
-    p_eval.add_argument("--workers", type=int, default=4)
+    p_eval.add_argument("--workers", type=int,
+                        help="Questions run at once (default 1 for a local model, 4 for Claude)")
     p_eval.add_argument("--out", default="results")
-    p_eval.add_argument("--check-gold", action="store_true", help="Only validate the answer key (no API calls)")
+    p_eval.add_argument("--check-gold", action="store_true", help="Only validate the answer key (no model calls)")
 
     p_db = sub.add_parser("build-db", help="Download StatsBomb data and build the database")
     p_db.add_argument("--competitions", help="e.g. wc2022,euro2024")
@@ -144,6 +155,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     settings = Settings.from_env()
     overrides = {k: v for k, v in {"model": args.model, "effort": args.effort}.items() if v}
+    if args.provider and args.provider != settings.provider:
+        overrides["provider"] = args.provider
+        overrides.setdefault("model", DEFAULT_MODELS[args.provider])  # the old model belongs to the other provider
     if args.db:
         overrides["db_path"] = Path(args.db)
     settings = replace(settings, **overrides)

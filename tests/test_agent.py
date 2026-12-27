@@ -1,4 +1,6 @@
-"""Agent loop tests with a scripted fake Claude client (no network, no API key)."""
+"""Agent loop tests on the Claude backend with a scripted fake client (no network, no API key).
+
+The Ollama backend has its own tests in test_ollama.py."""
 
 from types import SimpleNamespace as NS
 
@@ -44,7 +46,8 @@ class FakeClient:
 
 def make_agent(db, responses, **settings):
     client = FakeClient(responses)
-    agent = ScoutAgent(db, client=client, settings=Settings(**{"model": "claude-opus-5-5", **settings}))
+    settings = Settings(**{"provider": "anthropic", "model": "claude-opus-5-5", **settings})
+    agent = ScoutAgent(db, client=client, settings=settings)
     return agent, client
 
 
