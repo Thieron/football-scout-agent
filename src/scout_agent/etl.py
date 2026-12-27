@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import sqlite3
 import sys
 import time
@@ -53,7 +54,7 @@ SAVE_TYPES = {"Shot Saved", "Shot Saved To Post", "Shot Saved Off Target"}
 # Download
 # --------------------------------------------------------------------------
 
-def _fetch_json(url: str, cache_path: Path, retries: int = 4) -> Any:
+def _fetch_json(url: str, cache_path: Path, retries: int = 6) -> Any:
     """Fetch a JSON file, caching it on disk so reruns are offline and fast."""
     if cache_path.exists():
         return json.loads(cache_path.read_text(encoding="utf-8"))
@@ -71,11 +72,15 @@ def _fetch_json(url: str, cache_path: Path, retries: int = 4) -> Any:
             return data
         except Exception as err:  # network hiccups: back off and retry
             last_err = err
-            time.sleep(1.5 * (attempt + 1))
+            if attempt + 1 < retries:
+                # GitHub's raw file host answers 503 "Backend.max_conn reached" when too
+                # many downloads hit it at once, so wait longer each time, with jitter
+                # so the worker threads don't all retry at the same moment.
+                time.sleep(min(30.0, 1.5 * 2**attempt) + random.uniform(0, 1))
     raise RuntimeError(f"Could not download {url}: {last_err}")
 
 
-def download_competition(key: str, raw_dir: Path, workers: int = 8) -> list[dict]:
+def download_competition(key: str, raw_dir: Path, workers: int = 4) -> list[dict]:
     """Download matches, events and lineups for one competition.
 
     Returns a list of dicts: {"match": ..., "events": [...], "lineups": [...]}
